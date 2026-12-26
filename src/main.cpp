@@ -1,16 +1,11 @@
-#include <WiFi.h>
-#include <WebServer.h>
-#include <ESPmDNS.h>
 #include <FastLED.h>
+#include <string.h>
+#include <stdlib.h>
 
-// ---- ユーザー設定 ----
-#include "secrets.h"   // WIFI_SSID / WIFI_PASS(gitignore 済み)
-const char* HOSTNAME  = "atom";
 const uint8_t BRIGHTNESS = 255;     // ケース(拡散シェード)前提で最大。裸運用なら 30〜50 に戻す
-// ----------------------
 
-#define LED_PIN 27
-#define BTN_PIN 39                        // 本体前面ボタン(押下で LOW)
+#define LED_PIN 35                        // AtomS3 Lite の WS2812C
+#define BTN_PIN 41                        // 本体前面ボタン(押下で LOW、基板 10k プルアップ)
 #define RAINBOW_MS 10000UL                // ボタン押下でレインボー表示する時間
 #define STALE_MS (10UL * 60UL * 1000UL)   // 10分更新がないセッションは失効
 #define DEFAULT_STALE_MS (2UL * 60UL * 1000UL) // 手動送信(sid=default)は 2分で失効(テストの残留対策)
@@ -18,13 +13,13 @@ const uint8_t BRIGHTNESS = 255;     // ケース(拡散シェード)前提で最
 #define DONE_MS  6000UL                   // done の表示時間
 #define WAIT_BLINK_MS 30000UL             // wait の点滅時間(以降は常時点灯で 10 分待って idle へ)
 #define MAX_SESSIONS 8
+#define SERIAL_LINE_MAX 96
 
 CRGB leds[1];
-WebServer server(80);
 
 enum State { IDLE, TOOL, WAIT, DONE, ERR };
 
-// 複数の Claude Code セッションが同時に叩いても上書きし合わないよう、
+// 複数セッションが同時に届いても上書きし合わないよう、
 // セッション別に状態を持ち、表示は優先度(wait > err > done > tool > idle)で集約する
 struct Session {
   char id[48];
@@ -41,38 +36,60 @@ unsigned long shownSince = 0;     // 点滅の位相基準
 unsigned long waitSince = 0;      // 最新の wait 開始時刻(点滅→常灯の切替基準)
 unsigned long lastRequest = 0;
 
-bool rawActive = false;           // 発光テスト(/rgb)の直接制御中
+bool rawActive = false;           // 発光テスト(rgb)の直接制御中
 CRGB rawColor = CRGB::Black;
 unsigned long rawSince = 0;
 
 bool rainbowActive = false;       // ボタン押下によるレインボー表示中
 unsigned long rainbowSince = 0;   // レインボー開始時刻
 
-Session* findSlot(const String& sid) {
-  for (auto& s : sessions) if (s.used && sid == s.id) return &s;
+char lineBuf[SERIAL_LINE_MAX];
+uint8_t lineLen = 0;
+bool lineOverflow = false;
+
+Session* findSlot(const char* sid) {
+  for (auto& s : sessions) if (s.used && strcmp(s.id, sid) == 0) return &s;
   for (auto& s : sessions) if (!s.used) return &s;
   Session* oldest = &sessions[0];
   for (auto& s : sessions) if (s.seen < oldest->seen) oldest = &s;
   return oldest;
 }
 
-void handleLed() {
-  String s = server.arg("s");
-  State st;
-  if      (s == "tool") st = TOOL;
-  else if (s == "wait") st = WAIT;
-  else if (s == "done") st = DONE;
-  else if (s == "err")  st = ERR;
-  else if (s == "idle") st = IDLE;
-  else { server.send(400, "text/plain", "unknown state\n"); return; }
+void reply(const char* msg) {
+  // USB CDC の送信待ちで loop を止めない。ホストは led/rgb の応答を読まなくてよい
+  size_t n = strlen(msg);
+  if (Serial.availableForWrite() >= (int)n) Serial.print(msg);
+}
 
-  String sid = server.arg("sid");
-  if (sid.length() == 0) sid = "default";
+bool parseState(const char* s, State* out) {
+  if      (strcmp(s, "tool") == 0) *out = TOOL;
+  else if (strcmp(s, "wait") == 0) *out = WAIT;
+  else if (strcmp(s, "done") == 0) *out = DONE;
+  else if (strcmp(s, "err")  == 0) *out = ERR;
+  else if (strcmp(s, "idle") == 0) *out = IDLE;
+  else return false;
+  return true;
+}
+
+void applyLed(const char* stateName, const char* sidIn, const char* tsIn) {
+  State st;
+  if (!parseState(stateName, &st)) {
+    reply("err unknown state\n");
+    return;
+  }
+
+  char sid[48];
+  if (!sidIn || sidIn[0] == 0) {
+    strcpy(sid, "default");
+  } else {
+    strncpy(sid, sidIn, sizeof(sid) - 1);
+    sid[sizeof(sid) - 1] = 0;
+  }
 
   unsigned long now = millis();
   Session* slot = findSlot(sid);
-  if (!slot->used || sid != slot->id) {
-    strncpy(slot->id, sid.c_str(), sizeof(slot->id) - 1);
+  if (!slot->used || strcmp(sid, slot->id) != 0) {
+    strncpy(slot->id, sid, sizeof(slot->id) - 1);
     slot->id[sizeof(slot->id) - 1] = 0;
     slot->used = true;
     slot->st = IDLE;
@@ -80,12 +97,12 @@ void handleLed() {
     slot->lastTs = 0;
   }
 
-  // async hook + curl リトライで届く順序が逆転することがあるため、
-  // 送信タイムスタンプ(ts)が前回適用分より古い更新は捨てる(ts なしは常に適用)
-  uint64_t ts = strtoull(server.arg("ts").c_str(), nullptr, 10);
+  // async hook の着弾順が逆転することがあるため、
+  // 送信タイムスタンプ(ts)が前回適用分より古い更新は捨てる(ts=0 は常に適用)
+  uint64_t ts = tsIn ? strtoull(tsIn, nullptr, 10) : 0;
   if (ts > 0 && ts < slot->lastTs) {
     slot->seen = now;   // セッションは生きているので失効タイマーだけ更新
-    server.send(200, "text/plain", "stale\n");
+    reply("stale\n");
     return;
   }
   if (ts > 0) slot->lastTs = ts;
@@ -96,16 +113,21 @@ void handleLed() {
 
   rawActive = false;
   lastRequest = now;
-  server.send(200, "text/plain", "ok\n");
+  reply("ok\n");
 }
 
-// 発光テスト用: /rgb?r=255&g=0&b=0 で任意色を直接点灯(次の /led で通常動作に戻る)
-void handleRgb() {
-  rawColor = CRGB(server.arg("r").toInt(), server.arg("g").toInt(), server.arg("b").toInt());
+void applyRgb(const char* r, const char* g, const char* b) {
+  auto clampByte = [](const char* v) -> uint8_t {
+    int n = v ? atoi(v) : 0;
+    if (n < 0) n = 0;
+    if (n > 255) n = 255;
+    return (uint8_t)n;
+  };
+  rawColor = CRGB(clampByte(r), clampByte(g), clampByte(b));
   rawActive = true;
   rawSince = millis();
   lastRequest = rawSince;
-  server.send(200, "text/plain", "ok\n");
+  reply("ok\n");
 }
 
 unsigned long staleFor(const Session& s) {
@@ -135,6 +157,90 @@ int activeSessions(unsigned long now) {
   int n = 0;
   for (auto& s : sessions) if (s.used && now - s.seen <= staleFor(s)) n++;
   return n;
+}
+
+void printStatus() {
+  const char* names[] = {"idle", "tool", "wait", "done", "err"};
+  unsigned long now = millis();
+  Serial.print("state=");
+  Serial.println(rawActive ? "raw" : names[(int)aggregate(now)]);
+  Serial.print("sessions=");
+  Serial.println(activeSessions(now));
+  Serial.print("uptime=");
+  Serial.print(now / 1000);
+  Serial.println("s");
+  for (auto& s : sessions) {
+    if (!s.used || now - s.seen > staleFor(s)) continue;
+    Serial.print("  ");
+    Serial.print(s.id);
+    Serial.print(" ");
+    Serial.print(names[(int)s.st]);
+    Serial.print(" age=");
+    Serial.print((now - s.seen) / 1000);
+    Serial.println("s");
+  }
+}
+
+void handleLine(char* line) {
+  if (line[0] == 0) return;
+  if (strcmp(line, "status") == 0) {
+    printStatus();
+    return;
+  }
+
+  char* save = nullptr;
+  char* cmd = strtok_r(line, " ", &save);
+  if (!cmd) return;
+
+  if (strcmp(cmd, "led") == 0) {
+    char* state = strtok_r(nullptr, " ", &save);
+    char* sid = strtok_r(nullptr, " ", &save);
+    char* ts = strtok_r(nullptr, " ", &save);
+    if (!state) {
+      reply("err usage\n");
+      return;
+    }
+    applyLed(state, sid, ts);
+    return;
+  }
+
+  if (strcmp(cmd, "rgb") == 0) {
+    char* r = strtok_r(nullptr, " ", &save);
+    char* g = strtok_r(nullptr, " ", &save);
+    char* b = strtok_r(nullptr, " ", &save);
+    if (!r || !g || !b) {
+      reply("err usage\n");
+      return;
+    }
+    applyRgb(r, g, b);
+    return;
+  }
+
+  reply("err unknown\n");
+}
+
+void pollSerial() {
+  while (Serial.available() > 0) {
+    int c = Serial.read();
+    if (c < 0) break;
+    if (c == '\r') continue;
+    if (c == '\n') {
+      if (!lineOverflow) {
+        lineBuf[lineLen] = 0;
+        handleLine(lineBuf);
+      } else {
+        reply("err overflow\n");
+      }
+      lineLen = 0;
+      lineOverflow = false;
+      continue;
+    }
+    if (lineLen + 1 < SERIAL_LINE_MAX) {
+      lineBuf[lineLen++] = (char)c;
+    } else {
+      lineOverflow = true;
+    }
+  }
 }
 
 void render() {
@@ -199,62 +305,20 @@ void render() {
   FastLED.show();
 }
 
-void connectWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);          // モデムスリープ無効化（応答遅延の抑制）
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
-    delay(200);
-  }
-}
-
 void setup() {
   Serial.begin(115200);
-  pinMode(BTN_PIN, INPUT);   // GPIO39 は入力専用・基板側プルアップ、押下で LOW
+  Serial.setTxTimeoutMs(0);
+  pinMode(BTN_PIN, INPUT_PULLUP);   // GPIO41、基板 10k プルアップ、押下で LOW
   FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, 1);
   FastLED.setBrightness(BRIGHTNESS);
-  leds[0] = CRGB::Purple; FastLED.show();   // 接続中の目印
-
-  connectWiFi();
-  if (WiFi.status() != WL_CONNECTED) {
-    // 20秒で繋がらなければ再起動してやり直す
-    ESP.restart();
-  }
-
-  MDNS.begin(HOSTNAME);
-  MDNS.addService("http", "tcp", 80);
-
-  server.on("/led", handleLed);
-  server.on("/rgb", handleRgb);
-  server.on("/", []() {
-    const char* names[] = {"idle", "tool", "wait", "done", "err"};
-    unsigned long now = millis();
-    String body = String("state=") + (rawActive ? "raw" : names[(int)aggregate(now)]) +
-      "\nsessions=" + String(activeSessions(now)) +
-      "\nuptime=" + String(now / 1000) + "s"
-      "\nrssi=" + String(WiFi.RSSI()) + "\n";
-    for (auto& s : sessions) {
-      if (!s.used || now - s.seen > staleFor(s)) continue;
-      body += String("  ") + s.id + " " + names[(int)s.st] +
-              " age=" + String((now - s.seen) / 1000) + "s\n";
-    }
-    server.send(200, "text/plain", body);
-  });
-  server.begin();
-
-  Serial.print("ready: http://");
-  Serial.println(WiFi.localIP());
-  Serial.print("mac: ");
-  Serial.println(WiFi.macAddress());
   lastRequest = millis();
   shownSince = millis();
+  leds[0] = CHSV(160, 255, 128);
+  FastLED.show();
 }
 
 void loop() {
-  server.handleClient();
+  pollSerial();
 
   // 前面ボタン: 押下(立ち下がり)でレインボー 10 秒。消灯中でも起きる
   static bool btnPrev = true;
@@ -269,11 +333,4 @@ void loop() {
   btnPrev = btn;
 
   render();
-
-  // WiFi 断の復旧（数週間置きっぱなしにする前提）
-  static unsigned long lastCheck = 0;
-  if (millis() - lastCheck > 30000) {
-    lastCheck = millis();
-    if (WiFi.status() != WL_CONNECTED) ESP.restart();
-  }
 }

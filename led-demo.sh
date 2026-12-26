@@ -11,17 +11,13 @@
 #   ./led-demo.sh states --lead 10  # 開始前に 10 秒の準備時間を入れる(既定 5 秒)
 #   ./led-demo.sh states --solo   # 他セッションを idle にして確実に再生(撮影向け)
 #
-# 注意: 他の Claude Code セッションが作業中だと優先度集約で上書きされる。
+# 注意: 他の Claude Code / Cursor セッションが作業中だと優先度集約で上書きされる。
 # --solo を付けるか、通常のターミナルから実行すること(実セッションの表示は
 # 次の hook イベントで自然に復帰する)。
 set -eu
 
-# 宛先の決定: 環境変数 ATOM > .atom-ip ファイル(gitignore 済み) > プレースホルダ
 here=$(cd "$(dirname "$0")" && pwd)
-if [ -z "${ATOM:-}" ] && [ -f "$here/.atom-ip" ]; then
-  ATOM=$(cat "$here/.atom-ip")
-fi
-ATOM="${ATOM:-http://192.168.1.50}"
+sender="$here/led_send.py"
 
 mode="states"
 loop=0
@@ -38,16 +34,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-send() { curl -s -m 2 "$ATOM/led?s=$1&sid=demo" >/dev/null; }
+send() { python3 "$sender" led "$1" demo >/dev/null; }
+device_status() { python3 "$sender" status 2>/dev/null || true; }
 
 # 他セッションが動いていると優先度集約で上書きされるので警告する
 check_conflict() {
   local others
-  others=$(curl -s -m 2 "$ATOM/" 2>/dev/null | awk 'NR>4 && $2 != "idle" && $1 != "demo" {print "  " $0}') || return 0
+  others=$(device_status | awk 'NR>3 && $2 != "idle" && $1 != "demo" {print "  " $0}') || return 0
   if [ -n "$others" ]; then
     echo "⚠ 他のセッションが待機中以外の状態です。再生が上書きされる可能性があります:"
     echo "$others"
-    echo "  (Claude Code を終了するか、そのターンが終わるのを待つと確実です)"
+    echo "  (エージェントを終了するか、そのターンが終わるのを待つと確実です)"
     echo
   fi
 }
@@ -56,9 +53,9 @@ check_conflict() {
 # 実セッションの表示は次の hook イベントで自然に復帰するので副作用は一時的。
 silence_others() {
   local ids id
-  ids=$(curl -s -m 2 "$ATOM/" 2>/dev/null | awk 'NR>4 && $1 != "demo" {print $1}') || return 0
+  ids=$(device_status | awk 'NR>3 && $1 != "demo" {print $1}') || return 0
   for id in $ids; do
-    curl -s -m 2 "$ATOM/led?s=idle&sid=$id" >/dev/null 2>&1 || true
+    python3 "$sender" led idle "$id" >/dev/null 2>&1 || true
   done
   [ -n "$ids" ] && echo "他セッションを idle にしました: $(echo "$ids" | tr '\n' ' ')"
   return 0
@@ -120,7 +117,7 @@ if [ "$solo" -eq 1 ]; then
 else
   check_conflict
 fi
-echo "再生モード: $mode  宛先: $ATOM"
+echo "再生モード: $mode  宛先: USB serial"
 if [ "$lead" -gt 0 ]; then
   for i in $(seq "$lead" -1 1); do
     printf '\r  録画の準備をしてください… %2ds ' "$i"

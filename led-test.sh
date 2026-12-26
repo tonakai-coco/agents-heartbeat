@@ -9,15 +9,12 @@
 #   ./led-test.sh off             # 消灯(idle に戻す)
 set -eu
 
-# 宛先の決定: 環境変数 ATOM > .atom-ip ファイル(gitignore 済み) > プレースホルダ
 here=$(cd "$(dirname "$0")" && pwd)
-if [ -z "${ATOM:-}" ] && [ -f "$here/.atom-ip" ]; then
-  ATOM=$(cat "$here/.atom-ip")
-fi
-ATOM="${ATOM:-http://192.168.1.50}"
+sender="$here/led_send.py"
 
-rgb() { curl -s -m 2 "$ATOM/rgb?r=$1&g=$2&b=$3" >/dev/null; }
-led() { curl -s -m 2 "$ATOM/led?s=$1" >/dev/null; }
+led_send() { python3 "$sender" "$@"; }
+rgb() { led_send rgb "$1" "$2" "$3" >/dev/null; }
+led() { led_send led "$1" >/dev/null; }
 
 case "${1:-}" in
   coupon)
@@ -41,7 +38,7 @@ case "${1:-}" in
     ;;
   rgb)
     rgb "${2:?r}" "${3:?g}" "${4:?b}"
-    echo "rgb($2, $3, $4) 点灯中(/led を叩くか 10 分で通常動作に戻ります)"
+    echo "rgb($2, $3, $4) 点灯中(led を送るか 10 分で通常動作に戻ります)"
     ;;
   ramp)
     r="${2:?r}"; g="${3:?g}"; b="${4:?b}"
@@ -55,11 +52,11 @@ case "${1:-}" in
     echo "idle に戻しました"
     ;;
   status)
-    curl -s -m 2 "$ATOM/"
+    led_send status
     ;;
   send)
     # 順序保証(ts)等のデバッグ用: ./led-test.sh send <state> <sid> <ts>
-    curl -s -m 2 "$ATOM/led?s=${2:?state}&sid=${3:-default}&ts=${4:-0}"
+    led_send led "${2:?state}" "${3:-default}" "${4:-0}"
     ;;
   *)
     grep '^#   ' "$0" | sed 's/^#   //'

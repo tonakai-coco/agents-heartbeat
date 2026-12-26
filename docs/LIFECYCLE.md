@@ -1,9 +1,10 @@
-# LIFECYCLE — Claude Code のイベントと LED 表示の対応
+# LIFECYCLE — hook イベントと LED 表示の対応
 
-Claude Code のターンのライフサイクルの各時点で「何の hook が発火し、LED がどうなるか」の整理。
-挙動はすべて実測ベース(v2.1.226、検証方法は [NOTES.md](NOTES.md) 参照)。
+Claude Code と Cursor のターンの各時点で「何の hook が発火し、LED がどうなるか」の整理。
+Claude Code の挙動は実測ベース(v2.1.226、検証方法は [NOTES.md](NOTES.md) 参照)。
+Cursor の対応は hook の仕様に基づく。Cursor には承認 hook が無い。
 
-## 1. 通常のターン(承認なし)
+## 1. Claude Code の通常ターン(承認なし)
 
 ```
 あなたがプロンプト送信
@@ -18,16 +19,16 @@ Claude が応答を書き終える
 `PostToolUse` と次の `PreToolUse` の間(Claude の思考中)はイベントが無いが、
 LED は直前の tool 表示を維持するので見た目は連続する。
 
-## 2. 権限確認ダイアログ
+## 2. Claude Code の権限確認ダイアログ
 
 ```
 Claude がコマンドを実行しようとする
   ├─ PreToolUse ────────────────→ 白の呼吸(led.sh が呼び出しを記録)
   └─ PermissionRequest ─────────→ 赤点滅(wait)。30 秒で赤常灯に
 あなたが Yes を押す
-  └─ (イベントなし・無音) ─────→ ⚠ 赤のまま
+  └─ (イベントなし・無音) ─────→ 赤のまま
 コマンドが実行される(数秒〜数分)
-  └─ (実行中もイベントなし) ───→ ⚠ 赤のまま
+  └─ (実行中もイベントなし) ───→ 赤のまま
 コマンドが完了する
   └─ PostToolUse ───────────────→ 白の呼吸に復帰(待っていた呼び出しの完了を照合)
 ```
@@ -39,18 +40,29 @@ Claude がコマンドを実行しようとする
 読み方の目安: **点滅の赤 = まだ答えていない可能性が高い(最初の 30 秒)、
 常灯の赤 = 答えた後で長いコマンドが走っている可能性が高い**。
 
-## 3. 選択肢ダイアログ(AskUserQuestion)
+## 3. 選択肢ダイアログ
+
+Claude Code:
 
 ```
 Claude が選択肢を提示
   └─ PreToolUse(AskUserQuestion)→ 赤点滅(led.sh が wait に変換)
 あなたが回答する
-  └─ PostToolUse ───────────────→ 白の呼吸に復帰(こちらは回答=完了なので即時)
+  └─ PostToolUse ───────────────→ 白の呼吸に復帰
 ```
 
-権限確認と違い、回答した瞬間に PostToolUse が発火するので、赤の残留はない。
+Cursor:
 
-## 4. 拒否・中断(hook から見えない操作)
+```
+エージェントが選択肢を提示
+  └─ preToolUse(AskQuestion または AskUserQuestion)→ 赤点滅
+回答後
+  └─ postToolUse ───────────────→ 白の呼吸に復帰
+```
+
+権限確認と違い、回答した瞬間に完了イベントが発火するので、赤の残留はない。
+
+## 4. Claude Code の拒否・中断(hook から見えない操作)
 
 以下の操作は**どの hook イベントも発火しない**(実測で確定):
 
@@ -65,14 +77,13 @@ Claude が選択肢を提示
 `tool_result`(`The user doesn't want to proceed...`)、中断は
 `[Request interrupted by user]` としてセッションのトランスクリプト(JSONL)に
 即座に記録される。led.sh はダイアログ表示時に短命の監視プロセスを起動し、
-transcript_path の追記分にこれらの構造が現れたら赤を解除する
-(JSONL のフィールド構造ごとマッチするため、会話文中の引用では誤発火しない)。
+transcript_path の追記分にこれらの構造が現れたら赤を解除する。
 監視はマーカー消失か 10 分で自然終了する。
 
 `PermissionDenied` というイベントは存在するが auto mode classifier 専用で、
-手動の No では発火しない(ドキュメント記載どおり)。
+手動の No では発火しない。
 
-## 5. サブエージェント実行中
+## 5. Claude Code のサブエージェント実行中
 
 サブエージェントのツールイベントは**親と同じ session_id** で発火する。
 そのまま流すと、メインが承認待ち(赤)でも裏の Agent の PreToolUse/PostToolUse が
@@ -89,10 +100,34 @@ UserPromptSubmit / done / err / idle / 10 分 TTL
   → マーカー削除(取りこぼし時の保険)
 ```
 
-補足: PermissionRequest の入力 JSON には tool_use_id が無いため、
+PermissionRequest の入力 JSON には tool_use_id が無いため、
 直前の PreToolUse で控えた値から紐付けている(詳細は NOTES.md)。
 
-## 6. LED 状態機械とタイマー一覧
+## 6. Cursor のターン
+
+```
+sessionStart ──────────────────→ 青(idle)
+beforeSubmitPrompt ────────────→ 白の呼吸(tool)
+preToolUse / postToolUse /
+postToolUseFailure ────────────→ 白の呼吸(tool)
+  ただし AskQuestion /
+  AskUserQuestion の preToolUse → 赤点滅(wait)
+stop status=completed ─────────→ 緑点滅(done)
+stop status=error ─────────────→ 赤の高速点滅(err)
+stop status=aborted ───────────→ 青(idle)
+sessionEnd ────────────────────→ 青(idle)
+```
+
+`beforeShellExecution` と `beforeMCPExecution` は LED を変えない。
+これらのイベントはユーザーへの質問を意味しない。
+
+**Cursor の待ち表示の穴**: Cursor には PermissionRequest が無い。
+通常のツール承認ダイアログでは LED は赤くならない。白の呼吸のままになる。
+
+Cursor のセッション ID は `cur-` 付きなので、Claude Code のセッションと衝突しない。
+表示は同じ優先度 `wait > err > done > tool > idle` で集約する。
+
+## 7. LED 状態機械とタイマー一覧
 
 | 状態 | 見た目 | 遷移・タイマー |
 | :--- | :--- | :--- |
@@ -107,7 +142,7 @@ UserPromptSubmit / done / err / idle / 10 分 TTL
 複数セッションは `wait > err > done > tool > idle` の優先度で集約。
 手動送信(sid=default)だけは 2 分(DEFAULT_STALE_MS)で失効する。
 
-## 7. おかしいと思ったら
+## 8. おかしいと思ったら
 
 ```bash
 ./led-test.sh status
@@ -117,5 +152,7 @@ UserPromptSubmit / done / err / idle / 10 分 TTL
 出るので、「どこが赤を握っているか」が一目でわかる。
 
 - default が残っている → 手動テストの残留。`./led-test.sh off` か 2 分待つ
-- 実セッションが wait のまま → ダイアログ放置か、拒否/中断の残留(セクション 4)
+- Claude Code の実セッションが wait のまま → ダイアログ放置か、拒否/中断の残留(セクション 4)
+- Cursor で承認ダイアログ中なのに白 → 仕様(セクション 6)
 - 何も点いていない → 30 分無通信の自動消灯。何かイベントを送れば復帰
+- status が失敗する → USB 未接続か、`ATOM_PORT` の指定違い

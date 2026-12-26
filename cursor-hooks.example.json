@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      { "command": "$HOME/.cursor/cursor-led.sh", "timeout": 2 }
+    ],
+    "sessionEnd": [
+      { "command": "$HOME/.cursor/cursor-led.sh", "timeout": 2 }
+    ],
+    "beforeSubmitPrompt": [
+      { "command": "$HOME/.cursor/cursor-led.sh", "timeout": 2 }
+    ],
+    "preToolUse": [
+      { "command": "$HOME/.cursor/cursor-led.sh", "timeout": 2 }
+    ],
+    "postToolUse": [
+      { "command": "$HOME/.cursor/cursor-led.sh", "timeout": 2 }
+    ],
+    "postToolUseFailure": [
+      { "command": "$HOME/.cursor/cursor-led.sh", "timeout": 2 }
+    ],
+    "stop": [
+      { "command": "$HOME/.cursor/cursor-led.sh", "timeout": 2 }
+    ]
+  }
+}

@@ -1,18 +1,32 @@
 #!/usr/bin/env bash
-# Claude Code hook → M5Atom Lite ステータス送信
+# Claude Code hook → AtomS3 Lite へシリアルで状態を送る
 # - stdin の hook JSON から session_id を抽出してセッション別に送る
 # - ダイアログ(権限確認 / AskUserQuestion)表示中はマーカーを置き、
 #   サブエージェント等の tool イベントによる赤の上書きを防ぐ
 # - 拒否・中断は hook に流れないため、ダイアログ表示中だけトランスクリプトを
 #   監視して痕跡(拒否の tool_result / 中断メッセージ)を検知したら赤を解除する
 # - 手動実行(tty)時は stdin を読まず sid=default で送る
+# - 送信ヘルパ led_send.py は、このスクリプトと同じディレクトリを先に探す。
+#   インストール時は led.sh と led_send.py を ~/.claude/ に並べて置く
 
-# ↓ 自分の Atom Lite の固定 IP に書き換える
-ATOM_URL="http://192.168.1.50"
+here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 
 now_ms() { perl -MTime::HiRes=time -e 'printf("%.0f", time()*1000)' 2>/dev/null || echo 0; }
-send_state() { curl -s -m 1 --retry 2 --retry-all-errors "$ATOM_URL/led?s=$1&sid=${2:-default}&ts=$(now_ms)" >/dev/null 2>&1; }
 file_size() { stat -c%s "$1" 2>/dev/null || stat -f%z "$1" 2>/dev/null || echo 0; }
+
+find_sender() {
+  if [ -f "$here/led_send.py" ]; then
+    printf '%s\n' "$here/led_send.py"
+    return 0
+  fi
+  return 1
+}
+
+send_state() {
+  local sender
+  sender=$(find_sender) || return 0
+  python3 "$sender" led "$1" "${2:-default}" "$(now_ms)" >/dev/null 2>&1 || true
+}
 
 # ダイアログ応答待ちの間、トランスクリプト(JSONL)の追記分を 1 秒間隔で監視する。
 # 「No で拒否」「Ctrl+C で中断」はどの hook イベントも発火しない(実測)が、

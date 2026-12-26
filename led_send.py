@@ -29,56 +29,29 @@ def _lock_path() -> str:
     return os.path.join(tmp, LOCK_NAME)
 
 
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
 def acquire_lock(deadline: float) -> int:
     path = _lock_path()
-    while True:
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            os.write(fd, str(os.getpid()).encode())
-            return fd
-        except FileExistsError:
-            stale = False
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        while True:
             try:
-                with open(path, "r", encoding="ascii") as fh:
-                    raw = fh.read().strip()
-                pid = int(raw) if raw else 0
-                stale = not _pid_alive(pid)
-            except (OSError, ValueError):
-                stale = True
-            if stale:
-                try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass
-                continue
-            if _now() >= deadline:
-                raise TimeoutError("lock busy")
-            time.sleep(0.02)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except OSError as exc:
+                if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                    raise
+                if _now() >= deadline:
+                    raise TimeoutError("lock busy")
+                time.sleep(0.02)
+    except Exception:
+        os.close(fd)
+        raise
 
 
 def release_lock(fd: int) -> None:
-    path = _lock_path()
     try:
         os.close(fd)
     except OSError:
-        pass
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
         pass
 
 

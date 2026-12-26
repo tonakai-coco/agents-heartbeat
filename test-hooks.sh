@@ -202,3 +202,17 @@ PY
 rm -f "${TMPDIR:-/tmp}/claude-led-wait-claude-sess-1" "${TMPDIR:-/tmp}/claude-led-pending-claude-sess-1"
 
 echo "All host-side hook checks passed."
+
+# If the real board answers status, led wait must show up in the next status.
+unset ATOM_PORT
+board_status=$(python3 led_send.py status 2>/dev/null || true)
+if printf '%s\n' "$board_status" | grep -q '^state='; then
+  wait_sid="test-hooks-wait"
+  python3 led_send.py led wait "$wait_sid" 0 >/dev/null || fail "led wait send failed"
+  after_wait=$(python3 led_send.py status) || fail "status after led wait failed"
+  printf '%s\n' "$after_wait" | grep -q 'state=wait' || fail "status after led wait did not contain state=wait"
+  python3 led_send.py led idle "$wait_sid" 0 >/dev/null || fail "restore idle after wait check failed"
+  pass "board status contains state=wait after led wait"
+else
+  echo "SKIP: board absent"
+fi

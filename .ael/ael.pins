@@ -1,0 +1,72 @@
+{
+  "entities": {
+    "requirement.glanceable_status": {
+      "verifier_files": {
+        "test-hooks.sh": {
+          "content_hash": "b1fb9d48dea9068dd20d2c60db4be0de5d3d5289fb5b9038a67beb31732dc094"
+        }
+      }
+    },
+    "requirement.hook_fail_open": {
+      "verifier_files": {
+        "test-hooks.sh": {
+          "content_hash": "b1fb9d48dea9068dd20d2c60db4be0de5d3d5289fb5b9038a67beb31732dc094"
+        }
+      }
+    },
+    "invariant.cursor_permission_neutral": {
+      "verifier_files": {
+        "test-hooks.sh": {
+          "content_hash": "b1fb9d48dea9068dd20d2c60db4be0de5d3d5289fb5b9038a67beb31732dc094"
+        }
+      }
+    },
+    "invariant.cursor_session_prefix": {
+      "verifier_files": {
+        "test-hooks.sh": {
+          "content_hash": "b1fb9d48dea9068dd20d2c60db4be0de5d3d5289fb5b9038a67beb31732dc094"
+        }
+      }
+    },
+    "component.host_transport": {
+      "signatures": {
+        "led_send::acquire_lock": {
+          "file": "led_send.py",
+          "signature_hash": "17b1837267725307bb8d13c69a7aed039a12fa8eed7a1c6f52522e2572470428"
+        },
+        "led_send::build_line": {
+          "file": "led_send.py",
+          "signature_hash": "4036b6dce9baa5c795b399cc3a97d31fc1b545abd63f2f7ef437d20da97727f1"
+        },
+        "led_send::find_port": {
+          "file": "led_send.py",
+          "signature_hash": "22155d9713179ffeab9ea2450bf2fe0cf6bff5196149a3402536138cf3c7a613"
+        },
+        "led_send::main": {
+          "file": "led_send.py",
+          "signature_hash": "e7b11b80f7c0dc7fc3334e751e77a37418a7d77c7914a0a3cea34ab0c1a974f8"
+        },
+        "led_send::open_serial": {
+          "file": "led_send.py",
+          "signature_hash": "2048a896fe5eb852d41555397c9c97e3ac9d0a03ea049b846dc7d9e6dc16290d"
+        }
+      }
+    },
+    "interface.serial_commands": {
+      "signatures": {
+        "led_send::build_line": {
+          "file": "led_send.py",
+          "signature_hash": "4036b6dce9baa5c795b399cc3a97d31fc1b545abd63f2f7ef437d20da97727f1"
+        }
+      }
+    },
+    "operation.host_transport::send_line": {
+      "signatures": {
+        "led_send::main": {
+          "file": "led_send.py",
+          "signature_hash": "e7b11b80f7c0dc7fc3334e751e77a37418a7d77c7914a0a3cea34ab0c1a974f8"
+        }
+      }
+    }
+  }
+}

@@ -181,6 +181,23 @@ expect_line(
     '{"conversation_id":"conv-1","hook_event_name":"stop","status":"completed"}',
     "led done cur-conv-1 ",
 )
+rc, out, err, line = capture(
+    ["./cursor-led.sh"],
+    '{"session_id":"sess-2","hook_event_name":"stop","status":"error"}',
+)
+if rc != 0:
+    raise SystemExit("cursor stop error exit %s stderr=%r" % (rc, err))
+if out.strip() != "{}":
+    raise SystemExit("cursor stop error stdout %r" % out)
+if not line.startswith("led err cur-sess-2 "):
+    raise SystemExit("cursor stop error wrote %r, expected prefix %r" % (line, "led err cur-sess-2 "))
+print("PASS: cursor stop error maps to err", line)
+expect_line(
+    "claude led.sh err maps to err",
+    ["./led.sh", "err"],
+    '{"session_id":"claude-err-1","hook_event_name":"StopFailure"}',
+    "led err claude-err-1 ",
+)
 expect_line(
     "helper rgb line",
     ["python3", "led_send.py", "rgb", "0", "255", "0"],
@@ -200,6 +217,117 @@ print("PASS: cursor sid truncated to 47", parts[2])
 PY
 
 rm -f "${TMPDIR:-/tmp}/claude-led-wait-claude-sess-1" "${TMPDIR:-/tmp}/claude-led-pending-claude-sess-1"
+rm -f "${TMPDIR:-/tmp}/claude-led-wait-claude-err-1" "${TMPDIR:-/tmp}/claude-led-pending-claude-err-1"
+
+# hook_fail_open: lock contention and a serial write failure after the port opens.
+# Missing ATOM_PORT is already checked above. These paths must also give up,
+# and the hooks must still exit 0 with permission-neutral JSON.
+python3 - <<'PY' || fail "fail-open contention and write-failure checks failed"
+import fcntl, json, os, pty, subprocess, time
+
+ROOT = os.getcwd()
+LOCK = os.path.join(os.environ.get("TMPDIR") or "/tmp", "atoms3-led.lock")
+CLAUDE_JSON = '{"session_id":"claude-sess-1","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_use_id":"toolu_1"}'
+CURSOR_JSON = '{"session_id":"sess-2","hook_event_name":"stop","status":"error"}'
+
+def permission_neutral(raw):
+    data = json.loads(raw)
+    if not isinstance(data, dict) or "permission" in data or data != {}:
+        raise SystemExit("cursor stdout is not permission-neutral: %r" % raw)
+
+def run(argv, env, stdin_text=""):
+    start = time.monotonic()
+    proc = subprocess.run(
+        argv,
+        cwd=ROOT,
+        input=stdin_text,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        text=True,
+        timeout=3,
+    )
+    return proc.returncode, proc.stdout, proc.stderr, time.monotonic() - start
+
+def assert_gave_up(name, dt):
+    if dt < 0.8 or dt >= 2.0:
+        raise SystemExit("%s returned in %.3fs, expected to give up near the 1s deadline" % (name, dt))
+
+# Hold the serial lock so acquire_lock hits its deadline.
+holder = os.open(LOCK, os.O_CREAT | os.O_RDWR, 0o644)
+fcntl.flock(holder, fcntl.LOCK_EX)
+try:
+    env = os.environ.copy()
+    rc, out, err, dt = run(["python3", "led_send.py", "led", "idle", "default", "0"], env)
+    if rc == 0:
+        raise SystemExit("led_send.py succeeded while the lock was held")
+    assert_gave_up("led_send.py lock contention", dt)
+    print("PASS: led_send.py lock contention exits non-zero", "dt=%.3f" % dt, err.strip())
+
+    rc, out, err, dt = run(["./led.sh", "tool"], env, CLAUDE_JSON)
+    if rc != 0 or out:
+        raise SystemExit("led.sh under lock contention exit %s stdout=%r" % (rc, out))
+    assert_gave_up("led.sh lock contention", dt)
+    print("PASS: led.sh fails open under lock contention", "dt=%.3f" % dt)
+
+    rc, out, err, dt = run(["./cursor-led.sh"], env, CURSOR_JSON)
+    if rc != 0:
+        raise SystemExit("cursor-led.sh under lock contention exit %s" % rc)
+    permission_neutral(out)
+    assert_gave_up("cursor-led.sh lock contention", dt)
+    print("PASS: cursor-led.sh fails open under lock contention", "dt=%.3f" % dt)
+finally:
+    fcntl.flock(holder, fcntl.LOCK_UN)
+    os.close(holder)
+
+def fill_pty():
+    master, slave = pty.openpty()
+    name = os.ttyname(slave)
+    flags = fcntl.fcntl(slave, fcntl.F_GETFL)
+    fcntl.fcntl(slave, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+    filled = 0
+    try:
+        while filled < 2_000_000:
+            n = os.write(slave, b"x" * 4096)
+            if n <= 0:
+                break
+            filled += n
+    except BlockingIOError:
+        pass
+    os.close(slave)
+    if filled < 1024:
+        os.close(master)
+        raise SystemExit("could not fill pty buffer, wrote %s bytes" % filled)
+    return master, name
+
+def run_after_open(argv, stdin_text=""):
+    master, name = fill_pty()
+    env = os.environ.copy()
+    env["ATOM_PORT"] = name
+    try:
+        return run(argv, env, stdin_text)
+    finally:
+        os.close(master)
+
+rc, out, err, dt = run_after_open(["python3", "led_send.py", "led", "err", "probe", "0"])
+if rc == 0:
+    raise SystemExit("led_send.py succeeded after the port opened but the write failed")
+assert_gave_up("led_send.py write failure", dt)
+print("PASS: led_send.py write failure after open exits non-zero", "dt=%.3f" % dt, err.strip())
+
+rc, out, err, dt = run_after_open(["./led.sh", "err"], CLAUDE_JSON)
+if rc != 0 or out:
+    raise SystemExit("led.sh under write failure exit %s stdout=%r" % (rc, out))
+assert_gave_up("led.sh write failure", dt)
+print("PASS: led.sh fails open under serial write failure", "dt=%.3f" % dt)
+
+rc, out, err, dt = run_after_open(["./cursor-led.sh"], CURSOR_JSON)
+if rc != 0:
+    raise SystemExit("cursor-led.sh under write failure exit %s" % rc)
+permission_neutral(out)
+assert_gave_up("cursor-led.sh write failure", dt)
+print("PASS: cursor-led.sh fails open under serial write failure", "dt=%.3f" % dt)
+PY
 
 echo "All host-side hook checks passed."
 

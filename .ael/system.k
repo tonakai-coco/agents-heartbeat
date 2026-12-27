@@ -381,11 +381,11 @@ impl.Bind(ref.component("cursor_hooks").operation("map_event")) {
 }
 
 impl.Bind(ref.requirement("hook_fail_open")) {
-    verified_by = [impl.file("test-hooks.sh", purpose = "ATOM_PORT を存在しないデバイスに向け、led_send.py、led.sh、cursor-led.sh が1秒未満で終わることを確かめる。")]
+    verified_by = [impl.file("test-hooks.sh", purpose = "存在しない ATOM_PORT、保持したシリアルロック、オープン後に書き込めない疑似端末のそれぞれで、led_send.py が諦めて非ゼロ終了し、led.sh と cursor-led.sh が成功終了することを確かめる。Cursor の stdout は permission の無い JSON のままである。")]
 }
 
 impl.Bind(ref.requirement("glanceable_status")) {
-    verified_by = [impl.file("test-hooks.sh", purpose = "疑似端末でシリアル行を捕捉し、Claude の wait、Cursor の wait、プロンプトから tool、停止から done への対応を確かめる。")]
+    verified_by = [impl.file("test-hooks.sh", purpose = "疑似端末でシリアル行を捕捉し、Claude の wait と led.sh err、Cursor の wait、プロンプトから tool、停止の completed から done、停止の error から err への対応を確かめる。")]
     unverified = [impl.Gap { reason = "物理 LED の色や呼吸のタイミングを見る自動チェックは無い。" }]
 }
 
